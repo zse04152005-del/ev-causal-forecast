@@ -1,19 +1,21 @@
-# Causally anchored price-aware forecasting of urban electric vehicle charging demand
+# Causally anchored price elasticity for counterfactual forecasting of EV charging demand
 
 Code, configurations and result files for the manuscript
 
-> S. Zhang. *Causally anchored price-aware forecasting of urban electric vehicle charging demand.* Manuscript submitted to *Applied Energy*, 2026.
+> Shien Zhang, Siyu Zhang, Rui Zhao. *Causally anchored price elasticity for counterfactual forecasting of electric vehicle charging demand under time-of-use tariffs.* Manuscript submitted to *Applied Energy*, 2026.
+
+School of Computer Science and Engineering, Macau University of Science and Technology. The manuscript itself is not part of this repository.
 
 The repository reproduces every table and figure of the paper and of its Supplementary Material from the public UrbanEV dataset: the checks of the theory, the causal estimation of the price elasticity from price-switch events, the proposed forecaster **CPA-STGNN** with adaptive anchoring, the eighteen baselines, the ablations, the semi-synthetic counterfactual benchmark and the price adjustment scenarios. The summary results of all reported experiments are included, so the tables and figures can be regenerated without retraining.
 
 ## Method in brief
 
-When charging prices follow a fixed time-of-use (TOU) schedule, the forecasting loss cannot tell how much of the daily demand pattern is caused by the price (Theorem 1 of the paper). CPA-STGNN therefore identifies the price response outside the forecaster and inserts it as a fixed quantity:
+When charging prices follow a fixed time-of-use (TOU) schedule, the forecasting loss can hardly tell how much of the daily demand pattern is caused by the price (Proposition 1 and Corollaries 1-2 of the paper). CPA-STGNN therefore identifies the price response outside the forecaster and inserts it as a fixed quantity:
 
-1. **Causal estimation** (`src/causal/`, `scripts/estimate_causal_5min.py`, `scripts/causal_round2.py`): the short-run own-price elasticity is estimated from price switches in five-minute station data with a within-station design (design D: date-by-slot and station-by-slot fixed effects, Poisson pseudo-maximum likelihood). The anchor is −0.21, with a zone-clustered standard error of 0.20 and a zone-bootstrap standard error of 0.31.
+1. **Causal estimation** (`src/causal/`, `scripts/estimate_causal_5min.py`, `scripts/causal_round2.py`): the short-run own-price elasticity is estimated from price switches in five-minute station data with a within-station design (design D: date-by-slot and station-by-slot fixed effects, Poisson pseudo-maximum likelihood). The anchor is −0.21, with a zone-bootstrap standard error of 0.33 (999 replications) and a 95% bootstrap interval from −1.24 to 0.17; pretrend diagnostics (event study, Rambachan-Roth sensitivity) limit its interpretation.
 2. **Price-blind forecaster** (`src/models/backbones/graph_wavenet.py`, `src/models/heads/quantile.py`): a Graph WaveNet encoder with an adaptive graph and a non-crossing quantile head predicts baseline quantiles without seeing any price.
-3. **Anchored price response** (`src/models/heads/price.py`, `src/models/cpastgnn.py`): the baseline is multiplied by `exp(beta * log-price deviation)` with the anchor as a constant that receives no gradient (cut feedback), so counterfactual forecasts under other tariffs follow in closed form. The 90% interval is calibrated online by adaptive conformal inference (`src/conformal/aci.py`); counterfactual intervals combine it with the confidence interval of the elasticity (Theorem 3).
-4. **Adaptive anchoring** (Theorem 2 and Eq. 10 of the paper): a second network learns a sign-constrained elasticity from zero, and the anchor and the learned elasticity are combined with the plug-in weight `w = e / (e + s_A^2)`, where `e = max((beta_L - beta_A)^2 - s_A^2, 0)` (`scripts/summarize_ess_v3.py` for the benchmark; Section 4.5 of the paper for the observed data).
+3. **Anchored price response** (`src/models/heads/price.py`, `src/models/cpastgnn.py`): the baseline is multiplied by `exp(beta * log-price deviation)` with the anchor as a constant that receives no gradient (cut feedback), so counterfactual forecasts under other tariffs follow in closed form. The 90% interval is calibrated online by adaptive conformal inference (`src/conformal/aci.py`); counterfactual intervals combine it with the confidence interval of the elasticity (Proposition 4). In these data the anchored term is equivalent to multiplying a price-blind forecast by the same factor after training; the contribution lies in how the elasticity is obtained and checked.
+4. **Adaptive anchoring** (Proposition 3 of the paper): a second network learns a sign-constrained elasticity from zero, and the anchor and the learned elasticity are combined with the plug-in weight `w = e / (e + s_A^2)`, where `e = max((beta_L - beta_A)^2 - s_A^2, 0)` (`scripts/summarize_ess_v3.py` for the benchmark; Section 4.5 of the paper for the observed data).
 
 ## Repository structure
 
@@ -82,9 +84,14 @@ python scripts/eda.py                                    # results/EDA/         
 python scripts/theory_data.py                            # results/theory/t1_data_numbers.json   (Section 3.1, Table S1)
 python scripts/theory_montecarlo.py                      # results/theory/mc_t1_t2.json          (Tables S2 and S3)
 python scripts/estimate_causal_5min.py --stages all      # results/causal/5min/, configs/anchor/ (Table 4)
-python scripts/causal_round2.py --stages all --reps 200  # results/causal/round2/: zone bootstrap, randomisation test,
-                                                         #   direction, event study, identifying variation, periods
+python scripts/causal_round2.py --stages all --reps 999 --workers 4   # results/causal/round2/: zone bootstrap (999
+                                                         #   replications; resumes), randomisation test, direction,
+                                                         #   event study, identifying variation, periods
 python scripts/causal_round2_influence.py                # influence of single zones on the bootstrap
+python scripts/causal_round3.py --stages all --workers 4  # results/causal/round3/: event study with joint lead test,
+                                                         #   Rambachan-Roth sensitivity, zone jackknife, pseudo-count
+                                                         #   (Table S8), identifying variation and balance test
+python scripts/honest_sensitivity.py                     # audited Delta^SD intervals from the saved event study (Fig. S2)
 python scripts/estimate_panel_supp.py                    # hourly panel PPML and double machine learning (Table 4)
 python scripts/semisynthetic_5min.py --means 30,60 --seeds 3 --tag m30_60   # designs C and D on synthetic arrivals
 python scripts/summarize_semisynth_5min.py               # results/causal/5min/semisynth_5min_*.csv (Section 4.5)
@@ -134,10 +141,14 @@ python scripts/summarize_backbones.py --runs results/runs --dm results/compariso
        --le results/comparisons/learned_elasticity.csv results/comparisons/backbones/learned_elasticity_bb.csv   # backbones
 # (--runs takes several folders when the runs were returned separately, e.g. Graph WaveNet seeds 0-4 and 5-9;
 #  --dm-prev backbones_summary.csv keeps the DM columns of an earlier summary for backbones without loss series)
-python scripts/simulate_scenarios.py --runs results/runs --out results/scenarios --se 0.3131                      # anchor
-python scripts/simulate_scenarios.py --runs results/runs --out results/scenarios/adaptive --beta -0.343 --se 0.3131
-python scripts/simulate_scenarios.py --runs results/runs --out results/scenarios/steady_state_mu60 --beta -0.3119 --se 0.4582
+python scripts/refresh_round3_dependents.py --data-dir data/raw/urbanev_github/data --runs results/runs
+#   after the 999-replication bootstrap: Tables 1 and 4, energy accounting, the three price scenarios
+#   (anchor -0.213 with s.e. 0.330; steady-state window elasticity; adaptive -0.343) and Figs. 5, 7 and 9.
+#   Each step can also be run on its own, e.g.
+#   python scripts/simulate_scenarios.py --runs results/runs --out results/scenarios --beta -0.2131 --se 0.3295
 python scripts/scenario_energy.py --out results/scenarios/energy   # energy (MWh) and load (MW) of the scenarios; needs only the data
+python scripts/scenario_transfer.py --out results/scenarios/transfer   # avoided evening energy: disappearance vs
+                                                         #   shifting under three rescheduling rules (Table S9, Fig. S4)
 ```
 
 `loss_a.npz` holds the loss series of seeds 0-4 of CPA-STGNN and Graph WaveNet from the first batch; `merge_loss_series.py` combines them with seeds 5-9, so that the tests use all ten seeds.
@@ -150,6 +161,9 @@ python scripts/make_tables.py --dir results/comparisons --out results/tables    
 python scripts/make_exp_tables.py --cmp results/comparisons --scen results/scenarios --out results/tables   # Table 3
 python figures/scripts/fig_ess_v3.py                     # Fig. 8   -> figures/results/
 python figures/scripts/fig_event_direction.py            # Fig. S1  -> figures/results/
+python figures/scripts/fig_honest.py                     # Fig. S2  -> figures/results/
+python figures/scripts/fig_spec_curve.py                 # Fig. S3  -> figures/results/
+python figures/scripts/fig_transfer.py                   # Fig. S4  -> figures/results/
 cd figures/scripts
 python fig4_modules.py       # Figs. 2-4            -> figures/modules/
 python fig_results.py        # Figs. 5, 6, 7 and 9  -> figures/results/
@@ -173,15 +187,19 @@ node render_svg.cjs ../fig_overview.svg     # Fig. 1 (needs Node.js and Playwrig
 | Fig. 7 (loss profile, injected priors) | `figures/paper/fig_validation.pdf`; `results/comparisons/eid_summary.csv`, `eps_summary.csv` | `fig_results.py` |
 | Fig. 8 (semi-synthetic benchmark) | `figures/paper/fig_ess.pdf`; `results/comparisons/ess_v3_runs.csv`, `ess_v3_summary.csv` | `fig_ess_v3.py` |
 | Fig. 9 (price adjustment) | `figures/paper/fig_scenario.pdf`; `results/scenarios/` (with `adaptive/`, `steady_state_mu60/`, `energy/`) | `fig_results.py`, `scenario_energy.py` |
-| Table S1 (Theorem 1 on the data) | `results/theory/t1_data_numbers.json` | `theory_data.py` |
+| Table S1 (Proposition 1 on the data) | `results/theory/t1_data_numbers.json` | `theory_data.py` |
 | Tables S2 and S3 (Monte Carlo) | `results/theory/mc_t1_t2.json` | `theory_montecarlo.py` |
-| Table S4, Fig. S1 (robustness, event study) | `results/causal/round2*/`; `figures/paper/fig_S_event_direction.pdf` | `causal_round2.py`, `causal_round2_influence.py`, `fig_event_direction.py` |
+| Table S4, Fig. S1 (robustness, event study) | `results/causal/round2*/`, `results/causal/round3/`; `figures/paper/fig_S_event_direction.pdf` | `causal_round2.py`, `causal_round2_influence.py`, `causal_round3.py`, `fig_event_direction.py` |
+| Fig. S2 (Rambachan-Roth sensitivity) | `results/causal/round3/honest_sd.csv`; `figures/paper/fig_S_honest.pdf` | `honest_sensitivity.py`, `fig_honest.py` |
+| Fig. S3 (specification curve) | `results/causal/5min/spec_curve.csv`; `figures/paper/fig_S_spec_curve.pdf` | `estimate_causal_5min.py`, `fig_spec_curve.py` |
 | Table S5 (benchmark, all combinations) | `results/comparisons/ess_v3_summary.csv` | `summarize_ess_v3.py` |
 | Table S6 (real price departures) | `results/comparisons/realdev_slopes.csv` | `real_deviation_test.py` |
 | Table S7 (anchoring on other backbones) | `results/comparisons/backbones/` | `summarize_backbones.py` |
+| Table S8 (pseudo-count) | `results/causal/round3/` | `causal_round3.py --stages offset` |
+| Table S9, Fig. S4 (energy shifting) | `results/scenarios/transfer/`; `figures/paper/fig_S_transfer.pdf` | `scenario_transfer.py`, `fig_transfer.py` |
 | Tuning | `results/comparisons/runs_tune.csv` (CPA-STGNN), `round2_tuning.csv` (baselines) | `summarize_runs.py --prefix tune_`, `select_round2.py` |
 
-`results/comparisons/all_runs_flat.csv` lists the test metrics of every individual run (model, seed, MAE, RMSE, CRPS, coverage). Per-run logs, checkpoints and point forecasts (about 24 MB per run) are not included because of their size; they are available from the author on request.
+`results/comparisons/all_runs_flat.csv` lists the test metrics of every individual run (model, seed, MAE, RMSE, CRPS, coverage). Per-run logs, checkpoints and point forecasts (about 24 MB per run) are not included because of their size; they are available from the authors on request.
 
 ## License
 
@@ -193,4 +211,4 @@ If you use this code, please cite the paper (see `CITATION.cff`; the reference w
 
 ## Contact
 
-Shien Zhang, https://github.com/zse04152005-del
+Questions about the code: open an issue at https://github.com/zse04152005-del/ev-causal-forecast/issues.
